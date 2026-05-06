@@ -65,13 +65,13 @@ def create_nan(output: Path, samples: int, chunk_size: int) -> None:
         file.require_group("/streams").create_dataset("with_nan", data=values, chunks=chunk_tuple(samples, chunk_size))
 
 
-def create_boundary(output: Path) -> None:
+def create_boundary(output: Path, chunk_size: int) -> None:
     values = np.arange(103, dtype=np.float64)
     values[17] = -1000.0
     values[64] = 1000.0
 
     with h5py.File(output, "w") as file:
-        write_time(file, len(values))
+        write_time(file, len(values), chunk_size)
         file.require_group("/streams").create_dataset("boundary", data=values, chunks=(17,))
 
 
@@ -110,7 +110,7 @@ def main() -> None:
     elif args.kind == "nan":
         create_nan(args.output, args.samples, args.chunk_size)
     elif args.kind == "boundary":
-        create_boundary(args.output)
+        create_boundary(args.output, args.chunk_size)
     elif args.kind == "large":
         create_large(args.output, args.samples, args.chunk_size)
 
