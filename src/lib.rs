@@ -3,6 +3,9 @@ pub mod hdf;
 pub mod lod;
 pub mod progress;
 
+#[cfg(feature = "python")]
+mod python;
+
 use anyhow::Result;
 
 pub use config::{LodConfig, LodMode};

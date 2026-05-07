@@ -3,11 +3,20 @@ name = "rust-hdf-cruncher"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "rust_hdf_cruncher"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+default = []
+python = ["dep:pyo3", "pyo3/extension-module"]
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 hdf5 = "0.8"
 hdf5-sys = { version = "0.8", features = ["static", "zlib"] }
+pyo3 = { version = "0.23", optional = true, features = ["abi3-py38"] }
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

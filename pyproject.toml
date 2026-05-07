@@ -1,0 +1,17 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "rust-hdf-cruncher"
+version = "0.1.0"
+description = "Generate min/max LOD pyramids for 1D HDF5 datasets"
+requires-python = ">=3.8"
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+]
+
+[tool.maturin]
+features = ["python"]
+module-name = "rust_hdf_cruncher"

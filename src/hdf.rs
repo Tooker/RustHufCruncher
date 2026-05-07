@@ -1,11 +1,12 @@
 use crate::config::{LodConfig, LodMode};
 use crate::lod::{BucketAggregator, LodValue, MinMax, aggregate_min_max};
 use crate::progress::{ProgressCallback, ProgressEvent};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, bail};
 use hdf5::{
-    Dataset, File, H5Type,
+    Dataset, Dataspace, Datatype, File, H5Type,
     types::{FloatSize, IntSize, TypeDescriptor},
 };
+use hdf5_sys::{h5d::H5Dread, h5p::H5P_DEFAULT};
 
 pub fn create_lods(config: LodConfig, progress: ProgressCallback<'_>) -> Result<()> {
     validate_config(&config)?;
@@ -111,7 +112,12 @@ where
 {
     for &factor in &config.factors {
         progress(ProgressEvent::FactorStarted { factor });
-        let result = aggregate_dataset::<T>(dataset, factor, config.chunk_size, progress)?;
+    }
+
+    let results =
+        aggregate_dataset_many::<T>(dataset, &config.factors, config.chunk_size, progress)?;
+
+    for (factor, result) in results {
         write_factor(file, &config.dataset, factor, &result, config.overwrite)?;
         progress(ProgressEvent::FactorFinished {
             factor,
@@ -120,6 +126,53 @@ where
     }
 
     Ok(())
+}
+
+fn aggregate_dataset_many<T>(
+    dataset: &Dataset,
+    factors: &[usize],
+    chunk_size: usize,
+    progress: ProgressCallback<'_>,
+) -> Result<Vec<(usize, MinMax<T>)>>
+where
+    T: LodValue + H5Type,
+{
+    let total_samples = dataset.size();
+    let mut aggregators = factors
+        .iter()
+        .copied()
+        .map(|factor| (factor, BucketAggregator::new(factor)))
+        .collect::<Vec<_>>();
+    let mem_dtype = Datatype::from_type::<T>()?;
+    let mut read_buffer = vec![T::missing(); chunk_size.min(total_samples)];
+    let mut offset = 0;
+
+    while offset < total_samples {
+        let end = (offset + chunk_size).min(total_samples);
+        let count = end - offset;
+        let values = &mut read_buffer[..count];
+        read_slice_into(dataset, &mem_dtype, offset, end, values)
+            .with_context(|| format!("failed to read dataset slice {offset}..{end}"))?;
+
+        for (_, aggregator) in &mut aggregators {
+            aggregator.push_slice(values);
+        }
+
+        offset = end;
+
+        for &(factor, _) in &aggregators {
+            progress(ProgressEvent::ChunkProcessed {
+                factor,
+                processed_samples: offset,
+                total_samples,
+            });
+        }
+    }
+
+    Ok(aggregators
+        .into_iter()
+        .map(|(factor, aggregator)| (factor, aggregator.finish()))
+        .collect())
 }
 
 fn create_pyramid_lods_for_type<T>(
@@ -185,18 +238,17 @@ where
 {
     let total_samples = dataset.size();
     let mut aggregator = BucketAggregator::new(factor);
+    let mem_dtype = Datatype::from_type::<T>()?;
+    let mut read_buffer = vec![T::missing(); chunk_size.min(total_samples)];
     let mut offset = 0;
 
     while offset < total_samples {
         let end = (offset + chunk_size).min(total_samples);
-        let values = dataset
-            .read_slice_1d::<T, _>(offset..end)
+        let count = end - offset;
+        let values = &mut read_buffer[..count];
+        read_slice_into(dataset, &mem_dtype, offset, end, values)
             .with_context(|| format!("failed to read dataset slice {offset}..{end}"))?;
-        aggregator.push_slice(
-            values
-                .as_slice()
-                .ok_or_else(|| anyhow!("non-contiguous read buffer"))?,
-        );
+        aggregator.push_slice(values);
         offset = end;
 
         progress(ProgressEvent::ChunkProcessed {
@@ -207,6 +259,47 @@ where
     }
 
     Ok(aggregator.finish())
+}
+
+fn read_slice_into<T>(
+    dataset: &Dataset,
+    mem_dtype: &Datatype,
+    start: usize,
+    end: usize,
+    buffer: &mut [T],
+) -> Result<()>
+where
+    T: H5Type,
+{
+    let count = end - start;
+    if count == 0 {
+        return Ok(());
+    }
+    if buffer.len() != count {
+        bail!(
+            "read buffer length mismatch: buffer has {}, slice has {} samples",
+            buffer.len(),
+            count
+        );
+    }
+
+    let file_space = dataset.space()?.select(start..end)?;
+    let mem_space = Dataspace::try_new(count)?;
+    let status = hdf5::sync::sync(|| unsafe {
+        H5Dread(
+            dataset.id(),
+            mem_dtype.id(),
+            mem_space.id(),
+            file_space.id(),
+            H5P_DEFAULT,
+            buffer.as_mut_ptr().cast(),
+        )
+    });
+    if status < 0 {
+        bail!("H5Dread failed");
+    }
+
+    Ok(())
 }
 
 fn write_factor<T>(
